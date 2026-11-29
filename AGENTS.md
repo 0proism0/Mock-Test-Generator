@@ -27,6 +27,18 @@ pwsh scripts/watch.ps1                   # 改了前端不想开 dev server 时�
 端口：默认 **8020**，用环境变量 `MOCKTEST_PORT` 覆盖。改端口只改 `app/server.py:40` 的默认值即可——
 `app/web/vite.config.ts`、三套 `scripts/start.*` 都从同一个环境变量读，别再各处硬编码。
 
+开发时（推荐）：热重载 + 自动构建
+
+```powershell
+python scripts/dev.py        # 或 scripts\dev.bat
+```
+
+它把 `app/server.py` 当子进程跑：`app/**/*.py` 变了就重启后端（约 1 秒），
+`app/web/src/**`（以及 `vite.config.ts` / `package.json` / `index.html`）变了就跑 `npm run build`
+（防抖 1.5 秒、单飞，构建期间不会重复触发）。状态写进 `dev_state.json`（gitignored），
+管理面板的「构建与版本」卡片读它。可选参数：`--no-build`、`--no-reload`、`--port 8030`。
+不开它也能正常跑，只是没有自动重启、面板上会显示「热重载 未开启」。
+
 常见一次性自检：
 
 ```powershell
@@ -204,7 +216,67 @@ python scripts/validate_paper.py <paper> --upgrade --mark-pending     # 升级�
   正则兜底路径不会重建表格，只保留原标签。
 - 一次一张图；多页/整本、人工校对页还没做。
 
-## 5. 后端结构（`app/server.py`，约 2250 行）
+### 4.7 管理面板（批量账号，`/admin`）
+
+专门给「比赛功能测试」造数据用：一次建几十个号、批量清空、快速切换身份。
+
+- **权限**：`users.json` 里 `role == "admin"` 才能进。提权用命令行（不通过网页，避免线上提权入口）：
+  ```powershell
+  python scripts/admin_cli.py list                 # 看所有账号
+  python scripts/admin_cli.py promote <user>       # 提为管理员
+  python scripts/admin_cli.py demote <user>        # 降回学生
+  python scripts/admin_cli.py create <user> <pwd> [role]
+  ```
+  侧栏的「管理」标签只在 `role === "admin"` 时出现（`Layout.tsx` 的 `adminOnly`）。
+- **接口**（全部 403 拦非管理员；body 都是 JSON）：
+  - `GET /api/admin/users?q=&role=&class=&limit=&offset=` → `{total, users:[{username, role, school,
+    created_at, classes, tests, results}], classes:[{code, name, teacher, count}]}`。
+  - `POST /api/admin/users` → 批量建号 `{prefix, start, count, digits, password, role, school, class_code}`，
+    名字形如 `cmp001`；已存在的跳过（幂等，可反复跑）；`class_code` 存在时顺手把新号加进班级。
+  - `POST /api/admin/user/update` → `{user, password?, role?, school?, class_code?}`（改密 / 改角色 / 转班）。
+  - `POST /api/admin/users/delete` → `{names[], purge}`（`purge: true` 连 `users/<name>/` 一起删）。
+  - `POST /api/admin/users/reset` → `{names[]}` 只清试卷与成绩记录，账号保留（比赛前重置）。
+  - `POST /api/admin/impersonate` → `{user}`，**服务端直接把 session cookie 换成目标账号**，响应带
+    `back`（管理员自己的 sid）；前端把它存进 `sessionStorage['mt_admin_sid']`，
+    `POST /api/admin/impersonate/back {sid}` 换回来，顶部会出现「切回管理员」提示条。
+- **构建与版本卡片**（面板顶部，每 5 秒轮询、构建中 1.2 秒）：git HEAD（短 hash + 提交时间 + subject +
+  分支 + 已修改/未跟踪文件数）、当前服务进程（pid / 端口 / 运行时长 / **代码是否比进程新**）、
+  热重载状态（读 `dev_state.json`，没开 `scripts/dev.py` 时显示未开启）、前端产物
+  （上次构建时间、耗时、成功与否、**源码是否比产物新**）。
+  - `GET /api/admin/build` → `{now, git, server, web, dev}`，由 `app/devtools.py` 组装。
+  - `POST /api/admin/build/rebuild` → 后台线程跑 `npm run build` 立即返回，结果写
+    `app/web/dist/.build-stamp.json`，面板轮询即可看到进度。卡片上的「重新构建前端」按钮就是它。
+  - 注意 npm 必须用 `[COMSPEC, "/c", "npm", "run", "build"]` 这种形式调用：传带引号的
+    `"npm.cmd"` 会让 cmd 用空的 `%~dp0` 解析 shim，报
+    `Cannot find module ...\app\web\node_modules\npm\bin\npm-cli.js`。
+- 删号会同时删掉 sessions、从所有班级的 `students` 里移除。
+- `users.json` / `sessions.json` / `classes.json` 都是 gitignored 的运行时数据，改坏了从 git 里恢复不了。
+
+### 4.8 比赛（OI 式，`/contests`）
+
+管理员建赛 → 发布 → 参赛者取卷盲跑 → 提交（服务端判分）→ 实时排行榜。
+
+- 存储：`contests/<cid>.json`（比赛定义 + 冻结的试卷）与 `contests/<cid>.subs.jsonl`（每次提交），
+  整个 `contests/` 已 gitignore。
+- 配置项：`mode`（solo / team）、`visibility`（public / private）、`submissions`（single / multiple）、
+  `slug` + `round` + `version`（从题库选卷）、`duration_min`、`start_at` / `end_at`、`team_size`。
+- 发布时才真正组卷（`generate_test(..., save=False)`），试卷冻结进 contest JSON，**不污染受控 `tests/`**。
+- 取卷走 `contest_paper_view()`，**剔除 `answer` / `solution`**；已结束或单次提交已交过时只回分数，
+  不回逐题对错（否则等于发答案）。
+- 提交由服务端 `_grade_answer()` 判分（不信任前端），同时写一条普通 result 进
+  `users/<u>/results.jsonl`（`test_id = "contest_<cid>"`，带 `items`）⇒ **自动算进 rating 与掌握度**。
+- 排行榜：solo 每人取最好一次（分数高优先、同分时长短优先）；team 按队伍累加成员最好成绩。
+  前端每 5 秒轮询 `/api/contest/<id>/leaderboard`。
+- 榜单是 **OI 式 RankList**：`Rank | User | Nick | Solved | Mark | A B C …`，每题一格，
+  绿 = 通过（`ac`）、红 = 答错（`wa`）、灰 = 未作答（`none`），格子里写该题分值。
+  格子状态取自**该选手最好的那一次提交**，所以每行绿格分值之和 == 该行 Mark（改这块时别破坏这个不变量）。
+  每题状态由 `contest_submit` 写进 `items[].answered`，`contest_leaderboard()` 汇总成
+  `rows[].problems[]` 与 `columns[]`；题目多于一屏时 `.oi-wrap` 横向滚动，`ct-cols-wide` 让榜单占满整行。
+- 接口：`GET /api/contests`、`GET /api/contest/<id>[/leaderboard|/paper]`；
+  `POST /api/contest/create`（admin）、`POST /api/contest/<id>/(publish|close|delete|update|invite|teams)`（admin）、
+  `POST /api/contest/<id>/(join|submit)`（登录用户）。
+
+## 5. 后端结构（`app/server.py`，约 3300 行）
 
 顺序：常量（`COMP_META` 竞赛元数据、`ROUND_PATTERNS`、`DEFAULT_POINTS`）→ 认证 → 在线状态 →
 friends/chat → PK → 班级 → 学校文档 → worksheet 解析 → 题目筛选（`is_eligible`、`round_allows_proofs`、
@@ -223,6 +295,11 @@ POST /api/register /api/login /api/logout /api/result /api/practice /api/report
 POST /api/friends/(request|accept|decline|remove)  /api/chat/<user>
 POST /api/class/create /api/class/join  /api/pk/(challenge|respond|start)
 POST /api/school/join /api/school/leave /api/school/docs/upload  /api/worksheet/generate
+GET  /api/contests /api/contest/<id>[/leaderboard|/paper]   (see §4.8)
+GET  /api/admin/users /api/admin/build         (admin only, see §4.7)
+POST /api/admin/users /api/admin/user/update /api/admin/users/delete /api/admin/users/reset
+POST /api/admin/impersonate /api/admin/impersonate/back /api/admin/build/rebuild
+POST /api/contest/create /api/contest/<id>/(publish|close|delete|update|invite|teams|join|submit)
 ```
 
 一切非 `/api/`、非 `/figures/` 的 GET 交给 `_serve_web()`：先找 `app/web/dist`，找不到再回退 `app/static`。

@@ -18,6 +18,12 @@ const Games = lazy(() => import('./routes/Games').then((m) => ({ default: m.Game
 const Friends = lazy(() => import('./routes/Friends').then((m) => ({ default: m.Friends })))
 const Pk = lazy(() => import('./routes/Pk').then((m) => ({ default: m.Pk })))
 const Classes = lazy(() => import('./routes/Classes').then((m) => ({ default: m.Classes })))
+const Admin = lazy(() => import('./routes/Admin').then((m) => ({ default: m.Admin })))
+const Contests = lazy(() => import('./routes/Contests').then((m) => ({ default: m.Contests })))
+const ContestDetail = lazy(() =>
+  import('./routes/ContestDetail').then((m) => ({ default: m.ContestDetail })),
+)
+const ContestRun = lazy(() => import('./routes/ContestRun').then((m) => ({ default: m.ContestRun })))
 const Login = lazy(() => import('./routes/Login').then((m) => ({ default: m.Login })))
 
 export default function App() {
@@ -54,6 +60,24 @@ export default function App() {
           element={
             <RequireAuth>
               <Classes />
+            </RequireAuth>
+          }
+        />
+        <Route
+          path="admin"
+          element={
+            <RequireAuth>
+              <Admin />
+            </RequireAuth>
+          }
+        />
+        <Route path="contests" element={<Contests />} />
+        <Route path="contests/:id" element={<ContestDetail />} />
+        <Route
+          path="contests/:id/run"
+          element={
+            <RequireAuth>
+              <ContestRun />
             </RequireAuth>
           }
         />
