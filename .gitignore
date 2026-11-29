@@ -39,3 +39,6 @@ screenshots/*
 
 # classifier run output - regenerable, never commit
 classifier/out/
+contests/
+
+dev_state.json
